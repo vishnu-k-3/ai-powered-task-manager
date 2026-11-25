@@ -1,4 +1,8 @@
-from fastapi import FastAPI, HTTPException, Depends
+import json
+
+from app.core.redis_client import redis_client
+
+from fastapi import FastAPI, HTTPException, Depends, Request, Request
 from sqlalchemy.orm import Session
 
 from app.db.database import get_db
@@ -27,8 +31,14 @@ from app.core.security import (
 
 from app.core.auth import get_current_user
 
+from slowapi import _rate_limit_exceeded_handler
+from slowapi.errors import RateLimitExceeded
+from app.limiter import limiter
 
 app = FastAPI()
+
+app.state.limiter = limiter
+app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
 
 
 # ---- task section ----
@@ -43,7 +53,39 @@ def task_list(
             status_code=401,
             detail="Unauthorized"
         )
-    return view_all(current_user.id, db)
+    cache_key = f"tasks:user:{current_user.id}"
+
+    cached_tasks = redis_client.get(cache_key)
+
+    if cached_tasks:
+        return json.loads(cached_tasks)
+
+    tasks = view_all(current_user.id, db)
+
+    tasks_data = [
+        {
+            "id": task.id,
+            "owner_id": task.owner_id,
+            "title": task.title,
+            "completed": task.completed,
+            "description": task.description,
+            "status": task.status,
+            "due_date": (
+                task.due_date.isoformat()
+                if task.due_date
+                else None
+            )
+        }
+        for task in tasks
+    ]
+
+    redis_client.setex(
+        cache_key,
+        300,
+        json.dumps(tasks_data)
+    )
+
+    return tasks_data
 
 
 @app.get("/tasks/{task_id}")
@@ -74,7 +116,11 @@ def task_add(
 ):
     task_dict = task.model_dump()
 
-    return add(task_dict, current_user.id, db)
+    new_task = add(task_dict, current_user.id, db)
+
+    redis_client.delete(f"tasks:user:{current_user.id}")
+
+    return new_task
 
 
 @app.delete("/tasks/{task_id}")
@@ -95,6 +141,8 @@ def task_delete(
             detail="Unauthorized"
         )
     delete(task_id, current_user.id, db)
+
+    redis_client.delete(f"tasks:user:{current_user.id}")
 
     return view_all(current_user.id, db)
 
@@ -117,7 +165,11 @@ def task_update(
             status_code=403,
             detail="Unauthorized"
         )
-    return update(task, updated_task, db)
+    updated = update(task, updated_task, db)
+
+    redis_client.delete(f"tasks:user:{current_user.id}")
+    
+    return updated
 
 @app.get("/tasks/status/{status}")
 def tasks_by_status(
@@ -151,7 +203,9 @@ def create_user(
 
 
 @app.post("/login")
+@limiter.limit("5/minute")
 def login_user(
+    request: Request,
     user_data: UserLogin,
     db: Session = Depends(get_db)
 ):

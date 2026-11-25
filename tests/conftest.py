@@ -1,3 +1,7 @@
+import os
+
+os.environ.setdefault("REDIS_URL", "redis://localhost:6379/0")
+
 import pytest
 
 from sqlalchemy import create_engine
@@ -7,6 +11,7 @@ from fastapi.testclient import TestClient
 
 from app.db.database import Base, get_db
 from app.main import app
+from app.core.redis_client import redis_client
 
 
 TEST_DATABASE_URL = (
@@ -51,3 +56,9 @@ def client(db_session):
         yield test_client
 
     app.dependency_overrides.clear()
+
+
+@pytest.fixture(autouse=True)
+def clean_redis():
+    # fresh rate-limit counters + empty cache for every test
+    redis_client.flushdb()
