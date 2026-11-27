@@ -440,3 +440,26 @@ def test_status_filter_isolation(client):
     tasks = res.json()
     assert len(tasks) == 1
     assert tasks[0]["title"] == "Alice Done"
+
+
+def test_rate_limit_login(client):
+    # 5 attempts: limiter lets them through, endpoint rejects (401)
+    for _ in range(5):
+        response = client.post(
+            "/login",
+            json={
+                "email": "alice@example.com",
+                "password": "wrong_password"
+            }
+        )
+        assert response.status_code == 401
+
+    # 6th attempt: limiter blocks BEFORE the endpoint runs
+    response = client.post(
+        "/login",
+        json={
+            "email": "alice@example.com",
+            "password": "wrong_password"
+        }
+    )
+    assert response.status_code == 429
